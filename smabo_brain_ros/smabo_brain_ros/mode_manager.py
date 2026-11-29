@@ -18,11 +18,16 @@ smabo-web drives it over rosbridge (the Navigation and Motion Plan tabs):
 
   /web/mode/command → /mode/command  std_msgs/String, JSON:
       {"op": "start", "mode": "nav" | "plan"}   (stops the other one first)
+      {"op": "start", "mode": "nav", "map": "room_1"}   navigate on a saved map (AMCL)
+      {"op": "start", "mode": "nav", "map": ""}         build a new map (SLAM)
       {"op": "stop"}
   /mode/state  std_msgs/String, JSON (latched; on change and every second):
       {"mode": "none" | "nav" | "plan",
        "status": "stopped" | "starting" | "running" | "stopping" | "error",
-       "message", "model": {xacro args of the URDF in use}}
+       "message", "model": {xacro args of the URDF in use},
+       "maps": [{name, saved, resolution}]   saved maps, to pick one before starting nav}
+
+Without "map", nav starts as the bringup arguments say (slam / map).
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 from .child_process import start_group, stop_group
+from .nav_maps import check_name, list_maps, maps_dir, yaml_path
 
 # the robot each mode drives (smabo.urdf.xacro args)
 MODELS: dict[str, dict[str, str]] = {
@@ -64,7 +70,31 @@ def parse_command(text: str) -> dict:
         raise ValueError("mode/command: op must be start or stop")
     if cmd["op"] == "start" and cmd.get("mode") not in MODELS:
         raise ValueError("mode/command: mode must be nav or plan")
+    if "map" in cmd:
+        if cmd["op"] != "start" or cmd["mode"] != "nav":
+            raise ValueError("mode/command: map goes with starting nav")
+        if not isinstance(cmd["map"], str):
+            raise ValueError("mode/command: map must be a map name, or \"\" for a new map")
+        if cmd["map"]:
+            cmd["map"] = check_name(cmd["map"])
     return cmd
+
+
+def nav_launch_args(slam: bool, map_: str, maps_dir_: str, odom: str = "wheel") -> list[str]:
+    """nav.launch.py's slam / map / maps_dir / odom arguments (empty ones left out:
+    ros2 launch rejects "name:=" and the launch file's default applies)."""
+    args = [f"slam:={str(bool(slam)).lower()}", f"map:={map_}", f"maps_dir:={maps_dir_}"]
+    if odom != "wheel":
+        args.append(f"odom:={odom}")
+    return [a for a in args if not a.endswith(":=")]
+
+
+def nav_model(odom: str) -> dict[str, str]:
+    """The nav robot: DG01D-E + LD19 (wheel odometry), or TT motors without
+    LiDAR or encoders when the phone's visual-inertial odometry drives it."""
+    if odom == "vio":
+        return {**MODELS["nav"], "mount": "tt_motor"}
+    return dict(MODELS["nav"])
 
 
 def xacro_args(model: dict[str, str]) -> list[str]:
@@ -91,12 +121,17 @@ class ModeManager(Node):
         self.declare_parameter("map", "")                 # nav: map to start AMCL on
         self.declare_parameter("maps_dir", "")
         self.declare_parameter("sim", False)              # plan: simulate the arm
+        self.declare_parameter("odom", "wheel")           # nav: wheel (encoders) | vio (phone camera + IMU)
         self.declare_parameter("rsp_node", "robot_state_publisher")
         val = lambda n: self.get_parameter(n).value  # noqa: E731
+        self._maps_param = val("maps_dir")
+        self._maps_dir = maps_dir(self._maps_param or None)
+        self._odom = str(val("odom"))
+        if self._odom not in ("wheel", "vio"):
+            raise ValueError(f"odom must be wheel or vio, not {self._odom!r}")
         # ros2 launch rejects an empty "name:=" — leave those out (the launch file's default applies)
         self._launch_args = {
-            "nav": [a for a in (f"slam:={str(bool(val('slam'))).lower()}", f"map:={val('map')}",
-                                f"maps_dir:={val('maps_dir')}") if not a.endswith(":=")],
+            "nav": nav_launch_args(val("slam"), val("map"), self._maps_param, self._odom),
             "plan": [f"sim:={str(bool(val('sim'))).lower()}"],
         }
 
@@ -129,7 +164,7 @@ class ModeManager(Node):
                       message=f"{self.mode} stopped unexpectedly (exit {p.returncode})")
             return
         state = {"mode": self.mode, "status": self.status, "message": self.message,
-                 "model": self.model}
+                 "model": self.model, "maps": list_maps(self._maps_dir)}
         self._state_pub.publish(String(data=json.dumps(state, ensure_ascii=False)))
 
     def _set(self, **kw) -> None:
@@ -160,7 +195,7 @@ class ModeManager(Node):
                 if cmd["op"] == "stop":
                     self._stop()
                 else:
-                    self._start(cmd["mode"])
+                    self._start(cmd["mode"], cmd.get("map"))
             except Exception as e:  # keep the manager alive whatever happens
                 self.get_logger().error(f"{cmd}: {e!r}")
                 self._stop_child()
@@ -175,18 +210,24 @@ class ModeManager(Node):
         self._stop_child()
         self._set(mode="none", status="stopped", message=f"{name} stopped")
 
-    def _start(self, mode: str) -> None:
+    def _start(self, mode: str, map_: str | None = None) -> None:
+        launch_args = self._launch_args[mode]
+        if map_ is not None:     # nav: the map chosen in smabo-web ("" = a new map by SLAM)
+            if map_ and not os.path.exists(yaml_path(self._maps_dir, map_)):
+                self._set(message=f"no such map: {map_}")
+                return
+            launch_args = nav_launch_args(not map_, map_, self._maps_param, self._odom)
         if self._proc is not None:
             if self.mode == mode and self.status == "running":
                 self._set(message=f"{mode} is already running")
                 return
             self._stop()
         self._set(mode=mode, status="starting", message=f"starting {mode}: switching the robot model")
-        model = MODELS[mode]
+        model = nav_model(self._odom) if mode == "nav" else MODELS[mode]
         self._set_robot_description(model)
         self._set(model=dict(model), message=f"starting {mode}")
         args = ["ros2", "launch", "smabo_bringup", LAUNCH[mode],
-                *xacro_args(model), *self._launch_args[mode]]
+                *xacro_args(model), *launch_args]
         self.get_logger().info("starting: " + " ".join(args))
         self._proc = start_group(args)
         end = time.monotonic() + START_TIMEOUT_S

@@ -29,6 +29,10 @@ Arguments:
                (default): nav mode starts by building a map (SLAM), since AMCL has
                nothing to localize against. For smabo-sim maps/sim_room.yaml is its
                world exported as a map.
+  odom         (wheel) nav mode's odometry: wheel (encoders, odom_node) | vio (the
+               phone's camera + IMU through OpenVINS, for TT motors without encoders
+               or LiDAR; smabo_navigation vio.launch.py). With vio, nav runs on the
+               TT-motor robot, navigating from where it started (no map, no SLAM).
   maps_dir     where maps are saved / listed (default: $SMABO_MAPS_DIR, else
                ~/smabo-maps; docker-compose mounts the host's ~/smabo-maps).
   use_vision   (true)  start the vision pipeline (webrtc_camera ingests the
@@ -77,6 +81,7 @@ def generate_launch_description():
         DeclareLaunchArgument("rosbridge_port", default_value="9090"),
         DeclareLaunchArgument("map", default_value=""),
         DeclareLaunchArgument("maps_dir", default_value=""),
+        DeclareLaunchArgument("odom", default_value="wheel"),
         DeclareLaunchArgument("arm", default_value="true"),
         DeclareLaunchArgument("hand", default_value="false"),
         DeclareLaunchArgument("breadboard", default_value="false"),
@@ -126,6 +131,7 @@ def generate_launch_description():
                 "map": LaunchConfiguration("map"),
                 "maps_dir": LaunchConfiguration("maps_dir"),
                 "sim": ParameterValue(sim, value_type=bool),
+                "odom": LaunchConfiguration("odom"),
             }],
         ),
 

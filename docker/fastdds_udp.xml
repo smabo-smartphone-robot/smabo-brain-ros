@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fast DDS (rmw_fastrtps, Humble = Fast DDS 2.6): UDPv4 only, no shared memory.
+
+  With the built-in shared-memory transport, a node could hang for good inside
+  publish(): Fast DDS's sender thread waited forever on another process's
+  shared-memory port (SharedMemTransport::push_discard) while holding the
+  writer's lock. In rclpy, publish() keeps the GIL while it waits, so the whole
+  node stopped (seen in mode_manager: /mode/state stopped and smabo-web showed
+  "no mode manager"). It came after the nav / plan stacks had been started and
+  stopped many times. Loopback UDP is fast enough for this graph.
+
+  Used by every node in the container through FASTRTPS_DEFAULT_PROFILES_FILE
+  (docker-compose.yml / docker/Dockerfile).
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>smabo_udp</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+
+  <participant profile_name="smabo_udp_only" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>smabo_udp</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
