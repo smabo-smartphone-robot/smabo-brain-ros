@@ -45,6 +45,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # when stt_engine:=whisper). Imported lazily, so the node runs without them.
 RUN python3 -m pip install --no-cache-dir vosk
 
+# OpenVINS (visual-inertial odometry: phone camera + IMU -> odom). GPL-3.0, so
+# it is not part of this repository: it is fetched from upstream at build time,
+# built unmodified in its own workspace (/opt/ov_ws) and run as a separate ROS 2
+# node (ov_msckf run_subscribe_msckf); smabo talks to it over topics only.
+# Built before the smabo workspace so that editing smabo does not rebuild it.
+# One package and two compilers at a time: ov_msckf needs ~2 GB per compiler.
+ARG OPENVINS_COMMIT=69488123ed9362dd44b6f28e7f4680abbff1442b
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git libceres-dev libopencv-contrib-dev libboost-all-dev libeigen3-dev \
+      ros-humble-cv-bridge ros-humble-image-transport ros-humble-tf2-geometry-msgs \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/ov_ws/src && cd /opt/ov_ws/src \
+    && git clone https://github.com/rpng/open_vins.git \
+    && cd open_vins && git checkout ${OPENVINS_COMMIT} \
+    && cd /opt/ov_ws && source /opt/ros/humble/setup.bash \
+    && MAKEFLAGS=-j2 colcon build --executor sequential --packages-select ov_core ov_init ov_msckf \
+         --cmake-args -DCMAKE_BUILD_TYPE=Release \
+    && rm -rf build log
+
 # --- workspace layout ---
 # Build context is this repo (see docker-compose.yml: context: .). smabo-brain is
 # only needed at *runtime* (odom_node / relays import `brain`), so it is mounted
@@ -59,6 +78,10 @@ RUN source /opt/ros/humble/setup.bash \
     && rosdep update \
     && rosdep install --from-paths src --ignore-src -r -y || true \
     && colcon build --symlink-install
+
+# Fast DDS: UDPv4 only, no shared-memory transport (see docker/fastdds_udp.xml).
+# The path is inside the repo, so the compose mount keeps it current.
+ENV FASTRTPS_DEFAULT_PROFILES_FILE=${SMABO_WS}/src/smabo-brain-ros/docker/fastdds_udp.xml
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

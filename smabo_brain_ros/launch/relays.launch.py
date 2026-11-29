@@ -13,7 +13,10 @@ to the canonical names directly over rosbridge.
 
 Topics the ESP32 stamps (RESTAMP) go through ``restamp_relay`` instead, which
 replaces the ESP32's since-boot stamp with ROS time — MoveIt and AMCL reject
-stamps that far from now.
+stamps that far from now. High-rate sensor topics from the phone (STREAMS: its
+100 Hz IMU) go through it too, with a clock map of their own (the phone's clock
+is not the ESP32's) and a deep queue: the plain relay dropped most of them under
+load, starving visual-inertial odometry.
 
 Camera video is NOT relayed: smabo-app sends it over WebRTC to
 webrtc_camera_node; only the small /webrtc/* signaling rides rosbridge.
@@ -26,6 +29,8 @@ from brain.topics import PUBLISH, SOURCE_PREFIXES
 
 # (client, canonical topic) whose header stamp is the sender's uptime, not ROS time
 RESTAMP = {("esp32", "/joint_states"), ("esp32", "/scan")}
+# (client, canonical topic) stamped on the phone's clock, at a high rate
+STREAMS = {("app", "/imu/data")}
 
 
 def _relay(name: str, src: str, dst: str) -> Node:
@@ -39,7 +44,7 @@ def _relay(name: str, src: str, dst: str) -> Node:
 
 
 def generate_launch_description():
-    nodes, restamp = [], []
+    nodes, restamp, streams = [], [], []
     for client, topics in PUBLISH.items():
         prefix = SOURCE_PREFIXES[client]
         for canonical, msg_type in topics.items():
@@ -47,13 +52,16 @@ def generate_launch_description():
             if (client, canonical) in RESTAMP:
                 restamp.append(f"{src}:{canonical}:{msg_type}")
                 continue
+            if (client, canonical) in STREAMS:
+                streams.append(f"{src}:{canonical}:{msg_type}")
+                continue
             safe = canonical.strip("/").replace("/", "_")
             nodes.append(_relay(f"relay_{client}_{safe}", src, canonical))
     nodes.append(Node(
         package="smabo_brain_ros",
         executable="restamp_relay",
         name="restamp_relay",
-        parameters=[{"relays": restamp}],
+        parameters=[{"relays": restamp, "streams": streams}],
         output="log",
     ))
     return LaunchDescription(nodes)

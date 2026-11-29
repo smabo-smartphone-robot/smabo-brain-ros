@@ -299,6 +299,12 @@ cd ../smabo-web && npm install && npm run dev   # Navigation / Motion Plan タ�
 - ESP32 側（smabo-esp32）は `brain.rosbridge:true` で rosbridge に接続し、接続時に
   送信トピックを advertise・受信トピックを subscribe します。`/scan` は LD06 を UART 直結し
   `modes.lidar` で配信（`lidar_ld06.py`）。詳細は smabo-esp32 の README を参照。
+- コンテナ内の DDS（Fast DDS）は **UDP のみ**で、共有メモリ（SHM）トランスポートは使いません
+  （`docker/fastdds_udp.xml` を `FASTRTPS_DEFAULT_PROFILES_FILE` で全ノードに適用）。SHM のままだと、
+  モードの開始・停止を繰り返したあとに、ノードが `publish()` の中で止まったままになることがありました
+  （Fast DDS 2.6 の送信スレッドが他プロセスの SHM ポートを待ち続け、rclpy は GIL を持ったまま待つため
+  ノード全体が停止）。mode_manager で起きると `/mode/state` が止まり、smabo-web に
+  「no mode manager on this brain-ros」と表示されます。
 
 ## バージョンと互換性
 

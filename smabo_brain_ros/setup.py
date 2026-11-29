@@ -37,6 +37,7 @@ setup(
             "mode_manager = smabo_brain_ros.mode_manager:main",
             "protocol_node = smabo_brain_ros.protocol_node:main",
             "restamp_relay = smabo_brain_ros.restamp_relay:main",
+            "vio_odom_node = smabo_brain_ros.vio_odom_node:main",
         ],
     },
 )

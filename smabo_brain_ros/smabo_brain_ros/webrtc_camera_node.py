@@ -21,6 +21,14 @@ background thread; ROS subscription callbacks schedule the hub coroutines onto
 it with ``run_coroutine_threadsafe``. rclpy publishers are thread-safe, so the
 frame / signaling publishes happen straight from the asyncio thread.
 
+Each image is stamped with when the phone captured it, not when it was decoded
+here: the frame's RTP timestamp (the sender's capture clock) is mapped onto ROS
+time with restamp_relay's ClockSync (the offset seen on the fastest recent
+frame). Arrival alone jitters by up to a second when the host is busy, which
+visual-inertial odometry (OpenVINS, vio.launch.py) cannot absorb. What remains
+is a constant lag (the fastest encode + network + decode), estimated by
+OpenVINS as the camera-IMU time offset.
+
 aiortc is imported lazily by ``brain.webrtc_hub``; without it the node logs a
 warning and idles (the rest of the graph still runs).
 """
@@ -39,6 +47,8 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from brain.webrtc_hub import WebRtcHub, prefer_ice_networks
+
+from smabo_brain_ros.restamp_relay import ClockSync
 
 # rosbridge has no per-client addressing: /webrtc/web_offer reaches every open
 # smabo-web. So each web client names itself with a "peer" id in its preview /
@@ -61,6 +71,8 @@ class WebRtcCameraNode(Node):
         self.declare_parameter("ice_prefer_networks", os.environ.get("SMABO_ICE_PREFER", ""))
 
         self._frame_id = self.get_parameter("frame_id").value
+        # sender capture clock (RTP) -> ROS time (a new peer's random RTP clock is a jump: start over)
+        self._clock_sync = ClockSync()
         prefer_ice_networks(str(self.get_parameter("ice_prefer_networks").value).split(","))
 
         self._img_pub = self.create_publisher(
@@ -123,12 +135,19 @@ class WebRtcCameraNode(Node):
         """
         if bgr is None or bgr.ndim != 3:
             return
-        await asyncio.get_running_loop().run_in_executor(None, self._publish_image, bgr)
+        stamp = None
+        if self._hub.frame_time is not None:
+            stamp = self._clock_sync.to_host(*self._hub.frame_time)
+        await asyncio.get_running_loop().run_in_executor(None, self._publish_image, bgr, stamp)
 
-    def _publish_image(self, bgr) -> None:
+    def _publish_image(self, bgr, stamp: float | None = None) -> None:
         h, w = bgr.shape[:2]
         msg = Image()
-        msg.header.stamp = self.get_clock().now().to_msg()
+        if stamp is None:
+            msg.header.stamp = self.get_clock().now().to_msg()
+        else:
+            msg.header.stamp.sec = int(stamp)
+            msg.header.stamp.nanosec = int((stamp - int(stamp)) * 1e9)
         msg.header.frame_id = self._frame_id
         msg.height = int(h)
         msg.width = int(w)

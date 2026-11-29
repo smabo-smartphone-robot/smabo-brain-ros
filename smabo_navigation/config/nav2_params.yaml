@@ -69,23 +69,38 @@ controller_server:
       angular_dist_threshold: 0.785       # rad: rotate first when the path is > 45 deg off
       forward_sampling_distance: 0.3      # m along the path to take its heading from
       rotate_to_heading_angular_vel: 0.8  # rad/s (the wheel speed control tracks this)
-      max_angular_accel: 2.0
+      # High on purpose: the shim limits its command to the *measured* turn rate
+      # plus max_angular_accel / controller_frequency. With 2.0 a robot at rest
+      # got 0.2 rad/s (0.013 m/s per wheel), too slow to move, so it stayed at
+      # rest and the motors only whined. velocity_smoother ramps it (2.0 rad/s^2).
+      max_angular_accel: 10.0
       simulate_ahead_time: 1.0            # collision check of the in-place turn
+      # At the goal position, turn to the goal heading here (at
+      # rotate_to_heading_angular_vel) instead of in DWB: DWB's RotateToGoal
+      # aims to arrive at the end of sim_time, so it keeps slowing down and the
+      # last few degrees took ages (too slow for the motors to turn at all).
+      rotate_to_goal_heading: true
       min_vel_x: 0.0
       max_vel_x: 0.30
       min_vel_theta: 0.0
       max_vel_theta: 1.50
       acc_lim_x: 1.0
-      acc_lim_theta: 2.0
+      # DWB samples around the measured speed +- acc_lim / controller_frequency:
+      # 8.0 reaches min_speed_theta from rest (2.0 allowed only 0.2 rad/s there).
+      acc_lim_theta: 8.0
       decel_lim_x: -1.0
-      decel_lim_theta: -2.0
+      decel_lim_theta: -8.0
       # max_speed_xy defaults to 0.0 in DWB, which rejects every trajectory
       # with forward speed — the robot then only spins in place. Always set it.
       max_vel_y: 0.0
       min_vel_y: 0.0
-      min_speed_xy: 0.0
+      # Slowest motion DWB may choose: below about 0.05 m/s per wheel the robot
+      # does not move (its weight, static friction). A trajectory needs either
+      # speed_xy >= min_speed_xy or |theta| >= min_speed_theta; 0.75 rad/s spins
+      # each wheel at about 0.05 m/s (wheel_separation 0.13 m).
+      min_speed_xy: 0.05
       max_speed_xy: 0.30
-      min_speed_theta: 0.0
+      min_speed_theta: 0.75
       acc_lim_y: 0.0
       decel_lim_y: 0.0
       vx_samples: 20
@@ -119,6 +134,9 @@ local_costmap:
       robot_base_frame: base_link
       update_frequency: 5.0
       publish_frequency: 2.0
+      # send the whole grid every time: otherwise changes only go out on
+      # costmap_updates, which smabo-web does not read (it kept an old costmap)
+      always_send_full_costmap: true
       rolling_window: true
       width: 3
       height: 3
@@ -148,6 +166,7 @@ global_costmap:
       robot_base_frame: base_link
       update_frequency: 1.0
       publish_frequency: 1.0
+      always_send_full_costmap: true      # see local_costmap
       resolution: 0.05
       robot_radius: 0.12
       track_unknown_space: true
